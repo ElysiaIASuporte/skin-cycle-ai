@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { 
   Target, 
@@ -18,7 +18,8 @@ import {
   User,
   Mail,
   Calendar,
-  Star
+  Star,
+  Loader2
 } from 'lucide-react'
 
 type SkinType = 'Oleosa' | 'Seca' | 'Mista' | 'Normal'
@@ -55,6 +56,8 @@ export default function QuizPage() {
   const router = useRouter()
   
   const [currentStep, setCurrentStep] = useState(0)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [checkingExistingData, setCheckingExistingData] = useState(true)
   const [quizData, setQuizData] = useState<QuizData>({
     name: '',
     age: null,
@@ -75,17 +78,127 @@ export default function QuizPage() {
     stress_level: 3
   })
 
+  useEffect(() => {
+    checkExistingProfile()
+  }, [])
+
+  const checkExistingProfile = async () => {
+    try {
+      const userEmail = localStorage.getItem('user_email')
+      
+      if (userEmail) {
+        try {
+          // Tentar verificar se já existe perfil salvo no Supabase
+          const response = await fetch(`/api/check-profile?email=${encodeURIComponent(userEmail)}`)
+          const result = await response.json()
+          
+          if (result.exists && result.profile) {
+            // Usuário já tem dados salvos - redirecionar para /app
+            console.log('✅ Perfil existente encontrado, redirecionando para /app')
+            router.push('/app')
+            return
+          }
+        } catch (apiError) {
+          console.log('⚠️ API não disponível, continuando com quiz')
+        }
+      }
+      
+      // Não tem dados salvos - pode fazer o quiz
+      setCheckingExistingData(false)
+    } catch (error) {
+      console.error('Erro ao verificar perfil existente:', error)
+      setCheckingExistingData(false)
+    }
+  }
+
   const handleSubmit = async () => {
+    // Prevenir duplo clique
+    if (isSubmitting) return
+    
     if (!quizData.name || !quizData.email || !quizData.skin_type || !quizData.main_goal || !quizData.skincare_experience) {
       alert('Por favor, complete todas as informações obrigatórias')
       return
     }
 
-    // Salvar dados no localStorage
-    localStorage.setItem('skincare_quiz', JSON.stringify(quizData))
+    setIsSubmitting(true)
 
-    // Redirecionar para /app
-    router.push('/app')
+    try {
+      // Gerar um UUID único para o usuário
+      const userId = crypto.randomUUID()
+
+      // Preparar dados para enviar à API
+      const profileData = {
+        email: quizData.email,
+        skin_analysis_data: {
+          // Dados pessoais
+          name: quizData.name,
+          age: quizData.age,
+          email: quizData.email,
+          gender: quizData.gender,
+          
+          // Análise de pele
+          skin_type: quizData.skin_type,
+          main_goal: quizData.main_goal,
+          skincare_experience: quizData.skincare_experience,
+          has_oiliness: quizData.has_oiliness,
+          has_large_pores: quizData.has_large_pores,
+          has_pimples: quizData.has_pimples,
+          has_acne: quizData.has_acne,
+          skin_sensitivity: quizData.skin_sensitivity,
+          
+          // Perguntas adicionais
+          has_dark_spots: quizData.has_dark_spots,
+          has_wrinkles: quizData.has_wrinkles,
+          sun_exposure: quizData.sun_exposure,
+          sleep_quality: quizData.sleep_quality,
+          stress_level: quizData.stress_level,
+          
+          // Timestamp
+          completed_at: new Date().toISOString()
+        }
+      }
+
+      // Salvar no localStorage PRIMEIRO (garantir persistência)
+      localStorage.setItem('skincare_quiz', JSON.stringify(quizData))
+      localStorage.setItem('user_email', quizData.email)
+      localStorage.setItem('user_id', userId)
+      localStorage.setItem('quiz_completed', 'true')
+
+      try {
+        // Tentar chamar API Route que usa Service Role (bypassa RLS)
+        const response = await fetch('/api/save-profile', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(profileData)
+        })
+
+        const result = await response.json()
+
+        if (response.ok) {
+          console.log('✅ Dados salvos com sucesso!', result)
+        } else {
+          console.log('⚠️ API retornou erro, mas dados estão no localStorage')
+        }
+      } catch (apiError) {
+        console.log('⚠️ Erro na API, mas dados estão salvos no localStorage')
+      }
+
+      // Redirecionar para /app (dados já estão no localStorage)
+      router.push('/app')
+    } catch (error) {
+      console.error('Erro ao processar dados:', error)
+      // Mesmo com erro, garantir que dados estão no localStorage
+      const fallbackUserId = crypto.randomUUID()
+      localStorage.setItem('skincare_quiz', JSON.stringify(quizData))
+      localStorage.setItem('user_email', quizData.email)
+      localStorage.setItem('user_id', fallbackUserId)
+      localStorage.setItem('quiz_completed', 'true')
+      router.push('/app')
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   const questions = [
@@ -535,22 +648,28 @@ export default function QuizPage() {
               <button
                 key={exp}
                 onClick={() => {
+                  if (isSubmitting) return // Prevenir duplo clique
                   setQuizData({ ...quizData, skincare_experience: exp })
-                  setTimeout(handleSubmit, 300)
+                  handleSubmit()
                 }}
+                disabled={isSubmitting}
                 className={`w-full flex items-center gap-4 p-5 rounded-xl border-3 transition-all ${
                   quizData.skincare_experience === exp
                     ? `border-purple-500 bg-purple-50 shadow-lg`
                     : 'border-stone-200 hover:border-purple-400 hover:bg-purple-50'
-                }`}
+                } ${isSubmitting ? 'opacity-50 cursor-not-allowed' : ''}`}
               >
-                <div className={`p-2 rounded-lg ${
-                  quizData.skincare_experience === exp ? `bg-purple-500` : 'bg-stone-200'
-                }`}>
-                  <Icon className={`w-5 h-5 ${
-                    quizData.skincare_experience === exp ? 'text-white' : 'text-stone-600'
-                  }`} />
-                </div>
+                {isSubmitting && quizData.skincare_experience === exp ? (
+                  <Loader2 className="w-5 h-5 text-purple-500 animate-spin" />
+                ) : (
+                  <div className={`p-2 rounded-lg ${
+                    quizData.skincare_experience === exp ? `bg-purple-500` : 'bg-stone-200'
+                  }`}>
+                    <Icon className={`w-5 h-5 ${
+                      quizData.skincare_experience === exp ? 'text-white' : 'text-stone-600'
+                    }`} />
+                  </div>
+                )}
                 <div className="flex-1 text-left">
                   <div className="font-semibold text-stone-800">{label}</div>
                   <div className="text-sm text-stone-600">{description}</div>
@@ -562,6 +681,17 @@ export default function QuizPage() {
       )
     }
   ]
+
+  if (checkingExistingData) {
+    return (
+      <div className="min-h-screen bg-gradient-to-b from-purple-50 via-pink-50 to-white flex items-center justify-center">
+        <div className="text-center space-y-4">
+          <Loader2 className="w-12 h-12 text-purple-500 animate-spin mx-auto" />
+          <p className="text-stone-600">Verificando seus dados...</p>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-purple-50 via-pink-50 to-white">
@@ -596,7 +726,7 @@ export default function QuizPage() {
           </div>
 
           {/* Navigation */}
-          {currentStep > 0 && (
+          {currentStep > 0 && !isSubmitting && (
             <button
               onClick={() => setCurrentStep(currentStep - 1)}
               className="flex items-center gap-2 text-stone-600 hover:text-stone-800 transition-all"
